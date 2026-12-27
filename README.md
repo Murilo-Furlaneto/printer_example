@@ -1,81 +1,76 @@
-# Flutter Printer Pro (ESC/POS)
+# printer_example — Flutter Thermal Printing (ESC/POS)
 
-Este projeto é um exemplo de como implementar um sistema de impressão térmico profissional utilizando Flutter, com foco em flexibilidade, performance e fidelidade visual.
+A Flutter example of a professional thermal-printing flow for ESC/POS printers: receipts are designed as regular Flutter widgets, previewed on screen exactly as they will look on paper, rasterized, converted to ESC/POS bytes off the UI thread, and sent to the printer.
 
-## 🚀 Arquitetura do Sistema
+## Why this exists
 
-A solução foi construída separando a lógica de negócio (o que imprimir) da lógica técnica (como imprimir).
+Point-of-sale and self-service kiosk apps live or die by their receipt. Hand-building ESC/POS byte streams for every document (sale, cash register, payment) is error-prone, hard to preview, and easy to break when the layout changes. This project separates **what to print** (a Flutter widget) from **how to print it** (rasterization + ESC/POS conversion + transport), so a new document is just a new widget — and what you see in the preview is what comes out of the printer.
 
-### 1. `PrintableDocument` (A Interface)
-Localizada em `lib/service/printable_document.dart`, esta classe abstrata define o contrato para qualquer documento que precise ser impresso.
+## Features
 
-*   **`buildPreview(double width)`**: Onde você desenha o cupom usando widgets Flutter padrão.
-*   **`toEscPos()`**: Converte o widget renderizado em bytes ESC/POS de forma automática.
-*   **`PrintComponents`**: Um conjunto de widgets base (header, divider, itemRow) para garantir que todos os seus cupons (Venda, Caixa, Pagamento) mantenham o mesmo padrão visual.
+- **Widget-based documents** — receipts are built with standard Flutter widgets through a `PrintableDocument` contract (`buildPreview(width)` + `toEscPos()`)
+- **True-to-paper preview** — `PrintPreviewWidget` renders the document on screen respecting the paper width before anything is printed
+- **Shared print components** — `PrintComponents` provides reusable building blocks (header, divider, item row) so every receipt keeps the same visual standard
+- **Raster printing** — the widget is rendered to a high-resolution image and printed as raster, guaranteeing the paper output matches the preview (fonts, alignment and spacing included)
+- **Off-thread conversion** — image-to-ESC/POS conversion runs with `compute` (isolate), so printing never janks the UI
+- **Printer configuration** — connection settings are managed and persisted by the services layer (`printer_connection_manager.dart`, `printer_storage_service.dart`)
+- **Receipt & test-page builders** — dedicated builders for receipts and a printer test page (`receipt_builder.dart`, `test_page_builder.dart`) to validate a printer setup
 
-### 2. `PrinterService` (O Motor)
-Localizado em `lib/service/printer_service.dart`, é responsável pela "mágica" técnica.
-*   **Rasterização**: Transforma o Widget Flutter em uma imagem de alta resolução.
-*   **Isolates (Threads)**: Utiliza `compute` para processar a conversão da imagem para o protocolo ESC/POS em uma thread separada, evitando travamentos na interface (Jank).
-*   **Fidelidade**: Ao imprimir como imagem (raster), garantimos que o resultado na impressora seja idêntico ao que o usuário vê na tela, ignorando limitações de fontes internas da impressora.
+## Tech stack
 
-### 3. `PrintPreviewWidget` (O Preview)
-Um componente reutilizável que exibe o documento na tela exatamente como ele sairá na bobina, respeitando as larguras de 58mm (384px) ou 80mm (576px).
+| Area | Choice |
+| --- | --- |
+| Framework | Flutter / Dart (SDK `^3.7.2`) |
+| ESC/POS generation | `esc_pos_utils_plus` |
+| Image processing | `image` |
+| Concurrency | Dart isolates via `compute` |
+| Linting | `flutter_lints` |
 
----
+## Architecture
 
-## 🛠️ Como implementar um novo documento
-
-Para criar um novo tipo de impressão (ex: Comprovante de Pagamento), siga estes passos:
-
-1.  Crie uma classe que estenda `PrintableDocument`.
-2.  Implemente o método `buildPreview` usando os `PrintComponents`.
-
-```dart
-class PagamentoDocument extends PrintableDocument {
-  @override
-  Widget buildPreview(double width) {
-    return Container(
-      width: width,
-      color: Colors.white,
-      child: Column(
-        children: [
-          PrintComponents.header("COMPROVANTE"),
-          PrintComponents.itemRow("Valor:", "R$ 50,00"),
-          PrintComponents.footer("Obrigado!"),
-        ],
-      ),
-    );
-  }
-}
+```
+lib/
+├── main.dart                  # App entry point
+├── service/
+│   ├── printable_document.dart        # Document contract: buildPreview() + toEscPos()
+│   ├── printer_service.dart           # Rasterization + ESC/POS conversion (isolate)
+│   ├── printer_connection_manager.dart# Printer connection handling
+│   ├── printer_storage_service.dart   # Persisted printer configuration
+│   ├── receipt_builder.dart           # Receipt document builder
+│   └── test_page_builder.dart         # Printer test page builder
+├── ui/
+│   └── home_page.dart         # Example screen: configure, preview, print
+└── widget/
+    └── print_preview_widget.dart      # On-screen paper preview
 ```
 
-## 📱 Como usar na UI (HomePage)
+### Key technical decisions
 
-```dart
-final GlobalKey _printKey = GlobalKey();
+1. **Print as raster, not as text commands.** ESC/POS text mode varies wildly between printer models (code pages, fonts, column widths). Rendering the receipt as an image makes the output deterministic across printers — the trade-off is a larger payload, which is acceptable for receipts.
+2. **Documents are widgets.** Designers and developers iterate on the receipt with the same tools as the rest of the app, and the preview cannot drift from the printed result because both come from the same widget tree.
+3. **Conversion off the UI thread.** Raster-to-ESC/POS encoding is CPU-heavy; running it in an isolate with `compute` keeps the checkout flow responsive while a receipt is being prepared.
+4. **One contract per document.** `PrintableDocument` forces every printable (sale, payment, test page) through the same preview/convert pipeline, so adding a document never touches the printing engine.
 
-// Exibindo o preview
-PrintPreviewWidget(
-  document: meuDocumento,
-  boundaryKey: _printKey,
-  paperSize: PaperSize.mm58,
-)
+## How to run
 
-// Executando a impressão
-void imprimir() async {
-  final bytes = await meuDocumento.toEscPos(printerService, _printKey);
-  if (bytes.isNotEmpty) {
-    // Envie os bytes para o Bluetooth ou rede
-  }
-}
+Prerequisites: Flutter SDK (Dart `^3.7.2`) and an ESC/POS thermal printer reachable from the device/emulator for real printing (the preview works without one).
+
+```bash
+git clone https://github.com/Murilo-Furlaneto/printer_example.git
+cd printer_example
+flutter pub get
+flutter run
 ```
 
-## 📦 Dependências Principais
+Then configure the printer in the app, open the preview, print the test page to validate the setup, and print a receipt.
 
-*   `esc_pos_utils_plus`: Geração dos comandos ESC/POS.
-*   `image`: Processamento de imagem para o formato raster da impressora.
-*   `flutter`: Renderização dos widgets para captura de imagem.
+## Adding a new document
 
----
-*Dica: O uso de Isolates na conversão garante que seu app continue fluido mesmo processando cupons gigantes.*
+1. Create a class extending `PrintableDocument`.
+2. Implement `buildPreview(width)` composing `PrintComponents` (header, dividers, item rows) and your own widgets.
+3. Reuse the inherited `toEscPos()` conversion and send the bytes through the printer services — no changes to the engine needed.
+
+## Author
+
+**Murilo Furlaneto** — Flutter Developer · Mobile Engineer
+[LinkedIn](https://linkedin.com/in/murilo-furlaneto-aaab66246) · [GitHub](https://github.com/Murilo-Furlaneto)
